@@ -228,15 +228,17 @@ function Window:_build(title)
 
 	-- side menu with tab names (text only) ---------------------------------------------------
 	self.Shade = create("TextButton", {
-		Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 1, -52), Position = UDim2.fromOffset(0, 52),
+		Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, Visible = false, ZIndex = 5, Parent = main,
-	})
+	}, { corner(12) })
 	self:Connect(self.Shade.Activated, function() self:SetMenu(false) end)
 
 	self.Drawer = frame({
 		Size = UDim2.new(0, 170, 1, -52), Position = UDim2.new(0, -171, 0, 52),
 		BackgroundColor3 = Theme.Panel, ZIndex = 6, Parent = main,
-	})
+	}, { corner(12) })
+	frame({ Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = Theme.Panel, Parent = self.Drawer }) -- square top
+	frame({ Size = UDim2.fromOffset(12, 12), Position = UDim2.new(1, -12, 1, -12), BackgroundColor3 = Theme.Panel, Parent = self.Drawer }) -- square bottom-right
 	frame({ Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, 0, 0, 0), BackgroundColor3 = Theme.Border, Parent = self.Drawer })
 	self.TabList = frame({ Size = UDim2.new(1, -20, 1, -80), Position = UDim2.fromOffset(10, 16), Parent = self.Drawer },
 		{ create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
@@ -261,16 +263,21 @@ function Window:_makeDraggable(handle)
 		ended = input.Changed:Connect(function()
 			if input.UserInputState == Enum.UserInputState.End then
 				dragInput = nil
+				self.Dragging = false
 				ended:Disconnect()
 			end
 		end)
 	end)
 	self:Connect(UserInputService.InputEnded, function(input)
-		if isPointer(input) then dragInput = nil end
+		if isPointer(input) then dragInput = nil; self.Dragging = false end
 	end)
 	self:Connect(UserInputService.InputChanged, function(input)
 		if not dragInput or not isMove(input) then return end
 		local delta = input.Position - startMouse
+		if not self.Dragging then
+			if Vector2.new(delta.X, delta.Y).Magnitude < 4 then return end
+			self.Dragging = true
+		end
 		self.Main.Position = UDim2.new(startPos.X.Scale, math.floor(startPos.X.Offset + delta.X), startPos.Y.Scale, math.floor(startPos.Y.Offset + delta.Y))
 	end)
 end
@@ -278,10 +285,16 @@ end
 function Window:SetMenu(open)
 	self.MenuOpen = open
 	self.Shade.Visible = true
-	tween(self.Drawer, { Position = UDim2.new(0, open and 0 or -171, 0, 52) }, 0.45)
-	tween(self.Shade, { BackgroundTransparency = open and 0.5 or 1 }, 0.4)
+	if not self.DrawerX then
+		self.DrawerX = create("NumberValue", { Value = -171 })
+		self:Connect(self.DrawerX.Changed, function(x)
+			self.Drawer.Position = UDim2.fromOffset(math.floor(x + 0.5), 52)
+		end)
+	end
+	tween(self.DrawerX, { Value = open and 0 or -171 }, open and 0.4 or 0.3)
+	tween(self.Shade, { BackgroundTransparency = open and 0.55 or 1 }, open and 0.4 or 0.3)
 	if not open then
-		task.delay(0.4, function()
+		task.delay(0.3, function()
 			if not self.MenuOpen and self.Shade.Parent then self.Shade.Visible = false end
 		end)
 	end
