@@ -249,22 +249,32 @@ function Window:_build(title)
 end
 
 function Window:_makeDraggable(handle)
-	local dragging, startPos, startInput = false, nil, nil
+	-- drag only while the press that started on the bar is held; it always ends when that press ends
+	local dragInput, startPos, startMouse = nil, nil, nil
 	self:Connect(handle.InputBegan, function(input)
-		if isPointer(input) then
-			dragging, startPos, startInput = true, self.Main.Position, input.Position
-		end
+		if not isPointer(input) then return end
+		dragInput, startPos, startMouse = input, self.Main.Position, input.Position
+		local ended
+		ended = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragInput = nil
+				ended:Disconnect()
+			end
+		end)
 	end)
 	self:Connect(UserInputService.InputEnded, function(input)
-		if isPointer(input) then dragging = false end
+		if isPointer(input) then dragInput = nil end
 	end)
 	self:Connect(UserInputService.InputChanged, function(input)
-		if dragging and isMove(input) then
-			local delta = input.Position - startInput
-			tween(self.Main, {
-				Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y),
-			}, 0.15)
+		if not dragInput or not isMove(input) then return end
+		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) and input.UserInputType ~= Enum.UserInputType.Touch then
+			dragInput = nil -- the release was missed; stop following the mouse
+			return
 		end
+		local delta = input.Position - startMouse
+		tween(self.Main, {
+			Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y),
+		}, 0.12)
 	end)
 end
 
@@ -306,8 +316,8 @@ function Window:Select(tab)
 	for _, t in self.Tabs do
 		local on = t == tab
 		t.Page.Visible = on
-		t.Button.Font = on and FONT_BOLD or FONT
-		tween(t.Button, { TextColor3 = on and Theme.White or Theme.SubText }, 0.25)
+		t.TabButton.Font = on and FONT_BOLD or FONT
+		tween(t.TabButton, { TextColor3 = on and Theme.White or Theme.SubText }, 0.25)
 	end
 	tab.Page.CanvasPosition = Vector2.zero
 	self.Current = tab
@@ -350,7 +360,7 @@ function Window:Tab(name, pinnedBottom)
 	})
 	create("UIPadding", { PaddingLeft = UDim.new(0, 14), Parent = button })
 
-	local tab = setmetatable({ Window = self, Name = name, Page = page, Button = button, Count = 0 }, Tab)
+	local tab = setmetatable({ Window = self, Name = name, Page = page, TabButton = button, Count = 0 }, Tab)
 	table.insert(self.Tabs, tab)
 
 	-- hover only brightens the text
@@ -613,7 +623,14 @@ local function dragTrack(window, hit, onStart, onMove, onEnd)
 		end
 	end)
 	window:Connect(UserInputService.InputChanged, function(input)
-		if dragging and isMove(input) then onMove(fraction(input.Position.X)) end
+		if dragging and isMove(input) then
+			if input.UserInputType ~= Enum.UserInputType.Touch and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+				dragging = false
+				onEnd()
+				return
+			end
+			onMove(fraction(input.Position.X))
+		end
 	end)
 	window:Connect(UserInputService.InputEnded, function(input)
 		if dragging and isPointer(input) then
