@@ -1,10 +1,13 @@
+-- Crimson UI library (ModuleScript). Recreates the NYC UI Crimson web mockup.
+-- Put in ReplicatedStorage and require from a LocalScript. Example at the bottom.
+
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
 local Players = game:GetService("Players")
 
 local C = {
 	bg = Color3.fromRGB(14, 6, 6), pn = Color3.fromRGB(22, 10, 10), bd = Color3.fromRGB(43, 20, 20),
-	well = Color3.fromRGB(17, 8, 8), tx = Color3.fromRGB(255, 234, 234), sub = Color3.fromRGB(176, 135, 135),
+	well = Color3.fromRGB(9, 3, 3), tx = Color3.fromRGB(255, 234, 234), sub = Color3.fromRGB(176, 135, 135),
 	gTop = Color3.fromRGB(73, 28, 29), gBot = Color3.fromRGB(50, 19, 20),
 	dotTop = Color3.fromRGB(255, 125, 129), dotBot = Color3.fromRGB(224, 72, 77), knobOff = Color3.fromRGB(90, 49, 50),
 	white = Color3.new(1, 1, 1),
@@ -26,10 +29,16 @@ end
 
 local function corner(r: number) return new("UICorner", {CornerRadius = UDim.new(0, r)}) end
 local function grad(a: Color3, b: Color3) return new("UIGradient", {Color = ColorSequence.new(a, b), Rotation = 90}) end
-local function glowBox(props: {[string]: any}): any -- the crimson "selected" look used everywhere
-	props.BackgroundColor3 = C.white; props.BorderSizePixel = 0
-	props.Size = props.Size or UDim2.fromOffset(CTRL_W, CTRL_H)
-	return new(props.Class or "Frame", (function() props.Class = nil return props end)(), {corner(10), grad(C.gTop, C.gBot)})
+-- the crimson "selected" look. The gradient lives on a plain Frame (a UIGradient would also tint text),
+-- so for TextButton / TextBox the clickable text object sits inside it and is returned; its .Parent is the box.
+local function glowBox(props: {[string]: any}): any
+	local class = props.Class or "Frame"; props.Class = nil
+	local box = new("Frame", {BackgroundColor3 = C.white, BorderSizePixel = 0, Size = props.Size or UDim2.fromOffset(CTRL_W, CTRL_H),
+		Position = props.Position or UDim2.new(), AnchorPoint = props.AnchorPoint or Vector2.zero, Parent = props.Parent}, {corner(10), grad(C.gTop, C.gBot)})
+	if class == "Frame" then return box end
+	props.Size, props.Position, props.AnchorPoint, props.Parent = UDim2.fromScale(1, 1), nil, nil, box
+	props.BackgroundTransparency = 1
+	return new(class, props)
 end
 local function label(text: string, size: number, color: Color3, bold: boolean?, props: {[string]: any}?): any
 	local p = props or {}
@@ -180,6 +189,22 @@ function Lib:Select(t: any)
 	self.title.Text = t.btn.Text
 end
 
+-- dim / restore everything inside a control (remembers each object's own transparency)
+local function fade(root: Instance, on: boolean)
+	for _, d in root:GetDescendants() do
+		if d:GetAttribute("nofade") then continue end
+		for _, p in {"BackgroundTransparency", "TextTransparency"} do
+			local ok, cur = pcall(function() return (d :: any)[p] end)
+			if ok and type(cur) == "number" then
+				local key = "o" .. p
+				local orig = d:GetAttribute(key)
+				if orig == nil then orig = cur; d:SetAttribute(key, cur) end
+				if orig < 1 then tw(d, {[p] = on and orig or orig + (1 - orig) * 0.65}, 0.3) end
+			end
+		end
+	end
+end
+
 -- a row: checkbox + name/description on the left, control on the right
 function Tab:_row(o: {Name: string, Desc: string?}, h: number?, plain: boolean?): (any, any, () -> boolean)
 	self.n += 1
@@ -187,21 +212,22 @@ function Tab:_row(o: {Name: string, Desc: string?}, h: number?, plain: boolean?)
 	local row = new("Frame", {Size = UDim2.new(1, 0, 0, rh), BackgroundTransparency = 1, LayoutOrder = self.n, Parent = self.page})
 	local enabled = true
 	local ck = glowBox({Class = "TextButton", Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, -18, 0.5, -9), Parent = row})
-	ck.UICorner.CornerRadius = UDim.new(0, 6)
+	local ckBox = ck.Parent
+	ckBox.UICorner.CornerRadius = UDim.new(0, 6)
 	local tick = label("✓", 12, Color3.fromRGB(255, 154, 157), true, {Size = UDim2.fromScale(1, 1), Parent = ck})
 	label(o.Name, 14, C.tx, true, {Size = UDim2.new(1, -CTRL_W - 20, 0, 17), Position = UDim2.new(0, 12, 0.5, o.Desc and -17 or -8), TextXAlignment = Enum.TextXAlignment.Left, Parent = row})
 	local desc = o.Desc and label(o.Desc, 12, C.sub, false, {Size = UDim2.new(1, -CTRL_W - 20, 0, 15), Position = UDim2.new(0, 12, 0.5, 3),
 		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row})
-	local holder = new(plain and "Frame" or "CanvasGroup", {Size = UDim2.fromOffset(CTRL_W, h or CTRL_H), Position = UDim2.new(1, 0, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5),
+	local holder = new("Frame", {Size = UDim2.fromOffset(CTRL_W, h or CTRL_H), Position = UDim2.new(1, 0, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5),
 		BackgroundTransparency = 1, Parent = row})
 	local block = new("TextButton", {Text = "", Size = holder.Size, Position = holder.Position, AnchorPoint = holder.AnchorPoint, BackgroundTransparency = 1, Visible = false, ZIndex = 5, Parent = row})
 	self.win.on(ck.Activated, function()
 		enabled = not enabled
 		block.Visible = not enabled
 		tw(tick, {TextTransparency = enabled and 0 or 1}, 0.2)
-		ck.UIGradient.Enabled = enabled
-		tw(ck, {BackgroundColor3 = enabled and C.white or C.well}, 0.3)
-		if holder:IsA("CanvasGroup") then tw(holder, {GroupTransparency = enabled and 0 or 0.65}, 0.3) else for _, d in holder:GetDescendants() do if d:IsA("Frame") and d.BackgroundTransparency < 1 or d:GetAttribute("bt") then local b = d:GetAttribute("bt") or d.BackgroundTransparency; d:SetAttribute("bt", b); tw(d, {BackgroundTransparency = enabled and b or 0.7}, 0.3) end end end
+		ckBox.UIGradient.Enabled = enabled
+		tw(ckBox, {BackgroundColor3 = enabled and C.white or C.well}, 0.3)
+		fade(holder, enabled)
 		if desc then tw(desc, {TextTransparency = enabled and 0 or 0.5}, 0.3) end
 	end)
 	return holder, row, function() return enabled end
@@ -232,7 +258,7 @@ function Tab:Segmented(o: {Name: string, Desc: string?, Options: {string}, Defau
 	local n = #o.Options
 	new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.well, BorderSizePixel = 0, Parent = holder}, {corner(10)})
 	local ind = glowBox({Size = UDim2.new(1 / n, -6 / n, 1, -6), Position = UDim2.fromOffset(3, 3), Parent = holder})
-	ind.UICorner.CornerRadius = UDim.new(0, 7)
+	ind:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 7)
 	local btns = {}
 	local function set(i: number, silent: boolean?)
 		tw(ind, {Position = UDim2.new((i - 1) / n, 3 - 6 * (i - 1) / n, 0, 3)}, 0.45)
@@ -312,6 +338,7 @@ local function thumb(parent: Instance): (any, any)
 		{corner(7), grad(C.dotTop, C.dotBot)})
 	local bub = label("", 11.5, C.white, true, {Size = UDim2.fromOffset(34, 20), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -4),
 		BackgroundTransparency = 1, TextTransparency = 1, BackgroundColor3 = Color3.fromRGB(74, 23, 26), ZIndex = 4, Parent = t}, nil)
+	bub:SetAttribute("nofade", true)
 	corner(7).Parent = bub
 	return t, bub
 end
@@ -334,10 +361,12 @@ function Tab:Slider(o: {Name: string, Desc: string?, Min: number?, Max: number?,
 	local hit, fill = track(plain)
 	local t, bub = thumb(hit)
 	local function set(v: number, silent: boolean?)
-		val = math.clamp(math.floor(v + 0.5), mn, mx)
+		local nv = math.clamp(math.floor(v + 0.5), mn, mx)
+		local changed = nv ~= val
+		val = nv
 		local p = (val - mn) / (mx - mn)
 		t.Position = xAt(p); fill.Size = UDim2.new(p, 7 - 14 * p, 0, 6); bub.Text = tostring(val)
-		if not silent and o.Callback then task.spawn(o.Callback, val) end
+		if changed and not silent and o.Callback then task.spawn(o.Callback, val) end
 	end
 	dragOn(self.win, hit, function(p: number, down: boolean)
 		showBub(bub, down)
@@ -366,7 +395,9 @@ function Tab:Range(o: {Name: string, Desc: string?, Min: number?, Max: number?, 
 		if p < 0 then showBub(b1, false); showBub(b2, false); which = nil; return end
 		local v = math.floor(mn + p * (mx - mn) + 0.5)
 		if not which then which = math.abs(v - lo) <= math.abs(v - hi) and v <= hi and 1 or 2; showBub(which == 1 and b1 or b2, true) end
+		local plo, phi = lo, hi
 		if which == 1 then lo = math.min(v, hi) else hi = math.max(v, lo) end
+		if lo == plo and hi == phi then return end
 		draw()
 		if o.Callback then task.spawn(o.Callback, lo, hi) end
 	end)
@@ -441,7 +472,7 @@ end
 function Tab:Button(o: {Name: string, Desc: string?, Text: string?, Callback: (() -> ())?})
 	local holder = self:_row(o)
 	local b = glowBox({Class = "TextButton", Text = o.Text or "Button", AutoButtonColor = false, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextSize = 12, Parent = holder})
-	local s = new("UIScale", {Parent = b})
+	local s = new("UIScale", {Parent = b.Parent})
 	self.win.on(b.MouseButton1Down, function() tw(s, {Scale = 0.96}, 0.06) end)
 	self.win.on(b.MouseButton1Up, function() tw(s, {Scale = 1}, 0.27) end)
 	self.win.on(b.MouseLeave, function() tw(s, {Scale = 1}, 0.27) end)
