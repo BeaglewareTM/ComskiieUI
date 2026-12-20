@@ -1,483 +1,840 @@
--- Crimson UI library (ModuleScript). Recreates the NYC UI Crimson web mockup.
--- Put in ReplicatedStorage and require from a LocalScript. Example at the bottom.
+--[[
+	Crimson UI
+	A small, smooth Roblox UI library in the style of the "NYC UI Crimson" mockup.
+
+	Every symbol (menu lines, close X, minimize, checkmarks, dropdown arrow) is drawn
+	with Frames, so nothing depends on font glyphs. No CanvasGroups are used.
+
+	local UI  = require(path.to.CrimsonUI)
+	local win = UI.new({ Title = "Frame", HideKey = Enum.KeyCode.RightShift })
+	local tab = win:Tab("Basic")
+	tab:Toggle({ Name = "Toggle", Desc = "On / off switch", Callback = print })
+]]
 
 local TweenService = game:GetService("TweenService")
-local UIS = game:GetService("UserInputService")
+local UserInputService = game:GetService("UserInputService")
 local Players = game:GetService("Players")
 
-local C = {
-	bg = Color3.fromRGB(14, 6, 6), pn = Color3.fromRGB(22, 10, 10), bd = Color3.fromRGB(43, 20, 20),
-	well = Color3.fromRGB(9, 3, 3), tx = Color3.fromRGB(255, 234, 234), sub = Color3.fromRGB(176, 135, 135),
-	gTop = Color3.fromRGB(73, 28, 29), gBot = Color3.fromRGB(50, 19, 20),
-	dotTop = Color3.fromRGB(255, 125, 129), dotBot = Color3.fromRGB(224, 72, 77), knobOff = Color3.fromRGB(90, 49, 50),
-	white = Color3.new(1, 1, 1),
+----------------------------------------------------------------------------------------------------
+-- Theme & sizes
+----------------------------------------------------------------------------------------------------
+
+local Theme = {
+	Window = Color3.fromRGB(14, 6, 6),
+	Panel = Color3.fromRGB(22, 10, 10),
+	Border = Color3.fromRGB(43, 20, 20),
+	Well = Color3.fromRGB(10, 4, 4), -- dark sunken background (tracks, segmented, toggle off)
+	Text = Color3.fromRGB(255, 234, 234),
+	SubText = Color3.fromRGB(176, 135, 135),
+	White = Color3.new(1, 1, 1),
+	GlowTop = Color3.fromRGB(78, 29, 31), -- the crimson "selected" gradient
+	GlowBottom = Color3.fromRGB(52, 19, 21),
+	DotTop = Color3.fromRGB(255, 125, 129),
+	DotBottom = Color3.fromRGB(224, 72, 77),
+	KnobOff = Color3.fromRGB(92, 50, 52),
+	Tick = Color3.fromRGB(255, 160, 163),
+	Menu = Color3.fromRGB(27, 11, 11),
+	Bubble = Color3.fromRGB(74, 24, 27),
+	Close = Color3.fromRGB(255, 90, 95),
 }
-local W, CTRL_W, CTRL_H = 470, 186, 34
-local INFO = TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 
-local function tw(o: Instance, p: {[string]: any}, t: number?)
-	TweenService:Create(o, t and TweenInfo.new(t, Enum.EasingStyle.Quint, Enum.EasingDirection.Out) or INFO, p):Play()
+local WINDOW_SIZE = Vector2.new(470, 540)
+local CONTROL_W, CONTROL_H = 186, 34
+local ROW_PAD = 15
+
+local FONT = Enum.Font.GothamMedium
+local FONT_BOLD = Enum.Font.GothamBold
+
+----------------------------------------------------------------------------------------------------
+-- Helpers
+----------------------------------------------------------------------------------------------------
+
+local function create(className, props, children)
+	local obj = Instance.new(className)
+	local parent = props.Parent
+	props.Parent = nil
+	for key, value in props do
+		obj[key] = value
+	end
+	for _, child in children or {} do
+		child.Parent = obj
+	end
+	obj.Parent = parent
+	return obj
 end
 
-local function new(class: string, props: {[string]: any}, kids: {Instance}?): any
-	local o = Instance.new(class)
-	for k, v in props do if k ~= "Parent" then (o :: any)[k] = v end end
-	for _, k in kids or {} do k.Parent = o end
-	if props.Parent then o.Parent = props.Parent end
-	return o
-end
-
-local function corner(r: number) return new("UICorner", {CornerRadius = UDim.new(0, r)}) end
-local function grad(a: Color3, b: Color3) return new("UIGradient", {Color = ColorSequence.new(a, b), Rotation = 90}) end
--- the crimson "selected" look. The gradient lives on a plain Frame (a UIGradient would also tint text),
--- so for TextButton / TextBox the clickable text object sits inside it and is returned; its .Parent is the box.
-local function glowBox(props: {[string]: any}): any
-	local class = props.Class or "Frame"; props.Class = nil
-	local box = new("Frame", {BackgroundColor3 = C.white, BorderSizePixel = 0, Size = props.Size or UDim2.fromOffset(CTRL_W, CTRL_H),
-		Position = props.Position or UDim2.new(), AnchorPoint = props.AnchorPoint or Vector2.zero, Parent = props.Parent}, {corner(10), grad(C.gTop, C.gBot)})
-	if class == "Frame" then return box end
-	props.Size, props.Position, props.AnchorPoint, props.Parent = UDim2.fromScale(1, 1), nil, nil, box
-	props.BackgroundTransparency = 1
-	return new(class, props)
-end
-local function label(text: string, size: number, color: Color3, bold: boolean?, props: {[string]: any}?): any
-	local p = props or {}
-	p.Text = text; p.TextSize = size; p.TextColor3 = color; p.BackgroundTransparency = 1
-	p.Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium
-	return new(p.Class or "TextLabel", (function() p.Class = nil return p end)())
-end
-
-local Lib = {}
-Lib.__index = Lib
-
-function Lib.Window(opts: {Title: string?, HideKey: Enum.KeyCode?})
-	local self = setmetatable({conns = {}, tabs = {}, hideKey = opts.HideKey or Enum.KeyCode.RightShift}, Lib)
-	local function on(sig: RBXScriptSignal, f: (...any) -> ()) table.insert(self.conns, sig:Connect(f)) end
-	self.on = on
-
-	local gui = new("ScreenGui", {Name = "CrimsonUI", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		Parent = Players.LocalPlayer:WaitForChild("PlayerGui")})
-	local win = new("Frame", {Size = UDim2.fromOffset(W, 532), Position = UDim2.new(0.5, 0, 0.5, 0), AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true, Parent = gui},
-		{corner(12), new("UIStroke", {Color = C.bd})})
-	local scale = new("UIScale", {Parent = win})
-	self.gui, self.win, self.scale = gui, win, scale
-
-	-- top bar: menu lines, centred title, minimize / close
-	local bar = new("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1, Parent = win})
-	new("Frame", {Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromOffset(0, 51), BackgroundColor3 = C.bd, BorderSizePixel = 0, Parent = bar})
-	self.title = label(opts.Title or "Frame", 15, C.tx, false, {Size = UDim2.fromScale(1, 1), Parent = bar})
-	local menuBtn = new("TextButton", {Text = "", Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(11, 10), BackgroundTransparency = 1, Parent = bar})
-	for i = 0, 2 do
-		new("Frame", {Size = UDim2.fromOffset(16, 2), Position = UDim2.fromOffset(8, 10 + i * 5.5), BackgroundColor3 = C.sub, BorderSizePixel = 0, Parent = menuBtn}, {corner(2)})
-	end
-	local function barBtn(txt: string, x: number, hover: Color3): any
-		local b = label(txt, 18, C.sub, false, {Class = "TextButton", Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, x, 0, 10), Parent = bar})
-		on(b.MouseEnter, function() tw(b, {TextColor3 = hover}, 0.2) end)
-		on(b.MouseLeave, function() tw(b, {TextColor3 = C.sub}, 0.2) end)
-		return b
-	end
-	local minBtn, clsBtn = barBtn("–", -75, C.tx), barBtn("×", -43, Color3.fromRGB(255, 90, 95))
-	on(menuBtn.MouseEnter, function() for _, l in menuBtn:GetChildren() do tw(l, {BackgroundColor3 = C.tx}, 0.2) end end)
-	on(menuBtn.MouseLeave, function() for _, l in menuBtn:GetChildren() do tw(l, {BackgroundColor3 = C.sub}, 0.2) end end)
-
-	-- smooth drag by the bar
-	do
-		local dragging, start, origin, target = false, Vector2.zero, UDim2.new(), win.Position
-		on(bar.InputBegan, function(i: InputObject)
-			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-				dragging, start, origin = true, Vector2.new(i.Position.X, i.Position.Y), win.Position
-			end
-		end)
-		on(UIS.InputEnded, function(i: InputObject)
-			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
-		end)
-		on(UIS.InputChanged, function(i: InputObject)
-			if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-				local d = Vector2.new(i.Position.X, i.Position.Y) - start
-				target = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
-				tw(win, {Position = target}, 0.18)
-			end
-		end)
-	end
-
-	-- panel that scrolls (frame stays fixed, only rows move)
-	local panel = new("Frame", {Size = UDim2.new(1, -26, 1, -78), Position = UDim2.fromOffset(13, 65), BackgroundColor3 = C.pn, BorderSizePixel = 0, Parent = win},
-		{corner(12), new("UIStroke", {Color = C.bd})})
-	self.pages = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ClipsDescendants = true, Parent = panel}, {corner(12)})
-
-	-- side area with tabs (text only, hover = brighter text)
-	local shade = new("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 1, -52), Position = UDim2.fromOffset(0, 52),
-		BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, Visible = false, ZIndex = 8, Parent = win})
-	local drawer = new("Frame", {Size = UDim2.new(0, 170, 1, -52), Position = UDim2.new(0, -171, 0, 52), BackgroundColor3 = C.pn, BorderSizePixel = 0, ZIndex = 9, Parent = win},
-		{new("Frame", {Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, 0, 0, 0), BackgroundColor3 = C.bd, BorderSizePixel = 0, ZIndex = 9})})
-	self.tabList = new("Frame", {Size = UDim2.new(1, -20, 1, -32), Position = UDim2.fromOffset(10, 16), BackgroundTransparency = 1, ZIndex = 9, Parent = drawer},
-		{new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder})})
-	self.bottomList = new("Frame", {Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 1, -52), BackgroundTransparency = 1, ZIndex = 9, Parent = drawer})
-
-	local open = false
-	function self:Menu(o: boolean)
-		open = o
-		shade.Visible = true
-		tw(drawer, {Position = UDim2.new(0, o and 0 or -171, 0, 52)}, 0.48)
-		tw(shade, {BackgroundTransparency = o and 0.5 or 1}, 0.42)
-		if not o then task.delay(0.42, function() if not open then shade.Visible = false end end) end
-	end
-	on(menuBtn.Activated, function() self:Menu(not open) end)
-	on(shade.Activated, function() self:Menu(false) end)
-
-	-- hide / show and unload
-	local hidden = false
-	function self:SetHidden(h: boolean)
-		hidden = h
-		if h then
-			tw(scale, {Scale = 0.97}, 0.25); task.delay(0.2, function() if hidden then win.Visible = false end end)
-		else
-			win.Visible = true; scale.Scale = 0.97; tw(scale, {Scale = 1}, 0.3)
-		end
-		self:Menu(false)
-	end
-	function self:Unload()
-		for _, c in self.conns do c:Disconnect() end
-		table.clear(self.conns)
-		tw(scale, {Scale = 0.94}, 0.3)
-		task.delay(0.3, function() gui:Destroy() end)
-	end
-	on(minBtn.Activated, function() self:SetHidden(true) end)
-	on(clsBtn.Activated, function() self:Unload() end)
-	on(UIS.InputBegan, function(i: InputObject, gp: boolean)
-		if not gp and not self.capturing and i.KeyCode == self.hideKey then self:SetHidden(not hidden) end
-	end)
-
-	-- built-in Settings tab pinned to the bottom of the side area
-	local st = self:Tab("Settings", true)
-	st:Keybind({Name = "Hide / show UI", Desc = "Key that hides and brings back the window", Default = self.hideKey,
-		Callback = function(k: Enum.KeyCode) self.hideKey = k end})
-	st:Button({Name = "Close UI", Desc = "Unloads everything and closes the window", Text = "Unload", Callback = function() self:Unload() end})
-	return self
-end
-
--- Tabs ------------------------------------------------------------------------------
-local Tab = {}
-Tab.__index = Tab
-
-function Lib:Tab(name: string, bottom: boolean?)
-	local page = new("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 2, ScrollBarImageColor3 = Color3.fromRGB(42, 18, 18),
-		ScrollingDirection = Enum.ScrollingDirection.Y, Parent = self.pages},
-		{new("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder}), new("UIPadding", {PaddingTop = UDim.new(0, 22), PaddingBottom = UDim.new(0, 30), PaddingLeft = UDim.new(0, 34), PaddingRight = UDim.new(0, 34)})})
-	local btn = label(name, 13.5, C.sub, false, {Class = "TextButton", Size = UDim2.new(1, 0, 0, 34), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 9,
-		LayoutOrder = #self.tabs, Parent = bottom and self.bottomList or self.tabList}, nil)
-	new("UIPadding", {PaddingLeft = UDim.new(0, 14), Parent = btn})
-	local t = setmetatable({win = self, page = page, btn = btn, n = 0}, Tab)
-	table.insert(self.tabs, t)
-	self.on(btn.MouseEnter, function() if self.current ~= t then tw(btn, {TextColor3 = C.tx}, 0.25) end end)
-	self.on(btn.MouseLeave, function() if self.current ~= t then tw(btn, {TextColor3 = C.sub}, 0.25) end end)
-	self.on(btn.Activated, function() self:Select(t); self:Menu(false) end)
-	if not self.current and not bottom then self:Select(t) end
+local function tween(obj, goal, time)
+	local info = TweenInfo.new(time or 0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+	local t = TweenService:Create(obj, info, goal)
+	t:Play()
 	return t
 end
 
-function Lib:Select(t: any)
-	for _, o in self.tabs do
-		o.page.Visible = o == t
-		o.btn.Font = o == t and Enum.Font.GothamBold or Enum.Font.GothamMedium
-		tw(o.btn, {TextColor3 = o == t and C.white or C.sub}, 0.25)
-	end
-	t.page.CanvasPosition = Vector2.zero
-	self.current = t
-	self.title.Text = t.btn.Text
+local function corner(radius)
+	return create("UICorner", { CornerRadius = UDim.new(0, radius) })
 end
 
--- dim / restore everything inside a control (remembers each object's own transparency)
-local function fade(root: Instance, on: boolean)
-	for _, d in root:GetDescendants() do
-		if d:GetAttribute("nofade") then continue end
-		for _, p in {"BackgroundTransparency", "TextTransparency"} do
-			local ok, cur = pcall(function() return (d :: any)[p] end)
-			if ok and type(cur) == "number" then
-				local key = "o" .. p
-				local orig = d:GetAttribute(key)
-				if orig == nil then orig = cur; d:SetAttribute(key, cur) end
-				if orig < 1 then tw(d, {[p] = on and orig or orig + (1 - orig) * 0.65}, 0.3) end
-			end
+local function gradient(top, bottom)
+	return create("UIGradient", { Color = ColorSequence.new(top, bottom), Rotation = 90 })
+end
+
+local function frame(props, children)
+	props.BorderSizePixel = 0
+	if props.BackgroundTransparency == nil and props.BackgroundColor3 == nil then
+		props.BackgroundTransparency = 1
+	end
+	return create("Frame", props, children)
+end
+
+local function text(props)
+	props.BackgroundTransparency = props.BackgroundTransparency or 1
+	props.BorderSizePixel = 0
+	props.Font = props.Font or FONT
+	props.TextColor3 = props.TextColor3 or Theme.Text
+	props.TextSize = props.TextSize or 12
+	return create(props.ClassName or "TextLabel", (function()
+		props.ClassName = nil
+		return props
+	end)())
+end
+
+-- invisible button that fills its parent (used as the click area on top of drawn shapes)
+local function hitbox(parent, zIndex)
+	return create("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1), ZIndex = zIndex or 2, Parent = parent,
+	})
+end
+
+-- a crimson box: dark base + gradient layer on top whose visibility can be faded
+local function glowBox(parent, size, position, radius)
+	local base = frame({ Size = size, Position = position or UDim2.new(), BackgroundColor3 = Theme.Well, Parent = parent }, { corner(radius or 10) })
+	local glow = frame({ Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.White, Parent = base },
+		{ corner(radius or 10), gradient(Theme.GlowTop, Theme.GlowBottom) })
+	return base, glow
+end
+
+-- a straight rounded line, used to draw every symbol
+local function line(parent, length, thickness, center, rotation, color)
+	return frame({
+		Size = UDim2.fromOffset(length, thickness), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(center.X, center.Y), Rotation = rotation or 0,
+		BackgroundColor3 = color, Parent = parent,
+	}, { corner(math.ceil(thickness / 2)) })
+end
+
+local function isPointer(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMove(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+end
+
+----------------------------------------------------------------------------------------------------
+-- Window
+----------------------------------------------------------------------------------------------------
+
+local Window = {}
+Window.__index = Window
+
+local Tab = {}
+Tab.__index = Tab
+
+local Library = {}
+
+function Library.new(options)
+	options = options or {}
+	local self = setmetatable({}, Window)
+	self.Connections = {}
+	self.Tabs = {}
+	self.HideKey = options.HideKey or Enum.KeyCode.RightShift
+	self.Capturing = false
+	self.Hidden = false
+	self.MenuOpen = false
+
+	self:_build(options.Title or "Frame")
+	self:_buildSettings()
+	return self
+end
+
+function Window:Connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(self.Connections, c)
+	return c
+end
+
+function Window:_build(title)
+	local gui = create("ScreenGui", {
+		Name = "CrimsonUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50,
+		Parent = Players.LocalPlayer:WaitForChild("PlayerGui"),
+	})
+
+	local main = frame({
+		Size = UDim2.fromOffset(WINDOW_SIZE.X, WINDOW_SIZE.Y), AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = Theme.Window, ClipsDescendants = true, Parent = gui,
+	}, { corner(12), create("UIStroke", { Color = Theme.Border }) })
+
+	self.Gui, self.Main = gui, main
+	self.Scale = create("UIScale", { Parent = main })
+
+	-- top bar --------------------------------------------------------------------------------
+	local bar = frame({ Size = UDim2.new(1, 0, 0, 52), Parent = main })
+	frame({ Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromOffset(0, 51), BackgroundColor3 = Theme.Border, Parent = bar })
+	self.Title = text({ Text = title, TextSize = 15, Size = UDim2.fromScale(1, 1), Parent = bar })
+
+	-- three-line menu button
+	local menuButton = frame({ Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(11, 10), Parent = bar })
+	local menuLines = {}
+	for i = 0, 2 do
+		table.insert(menuLines, line(menuButton, 16, 2, Vector2.new(16, 10.5 + i * 5.5), 0, Theme.SubText))
+	end
+
+	-- minimize and close, drawn
+	local minButton = frame({ Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -75, 0, 10), Parent = bar })
+	local minLines = { line(minButton, 12, 2, Vector2.new(16, 16), 0, Theme.SubText) }
+	local closeButton = frame({ Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -43, 0, 10), Parent = bar })
+	local closeLines = {
+		line(closeButton, 13, 2, Vector2.new(16, 16), 45, Theme.SubText),
+		line(closeButton, 13, 2, Vector2.new(16, 16), -45, Theme.SubText),
+	}
+
+	local function hoverLines(holder, lines, hoverColor, onClick)
+		local hit = hitbox(holder)
+		self:Connect(hit.MouseEnter, function()
+			for _, l in lines do tween(l, { BackgroundColor3 = hoverColor }, 0.2) end
+		end)
+		self:Connect(hit.MouseLeave, function()
+			for _, l in lines do tween(l, { BackgroundColor3 = Theme.SubText }, 0.2) end
+		end)
+		self:Connect(hit.Activated, onClick)
+	end
+	hoverLines(menuButton, menuLines, Theme.Text, function() self:SetMenu(not self.MenuOpen) end)
+	hoverLines(minButton, minLines, Theme.Text, function() self:SetHidden(true) end)
+	hoverLines(closeButton, closeLines, Theme.Close, function() self:Unload() end)
+
+	self:_makeDraggable(bar)
+
+	-- panel (fixed frame; only the rows inside scroll) ---------------------------------------
+	local panel = frame({
+		Size = UDim2.new(1, -26, 1, -78), Position = UDim2.fromOffset(13, 65),
+		BackgroundColor3 = Theme.Panel, Parent = main,
+	}, { corner(12), create("UIStroke", { Color = Theme.Border }) })
+	self.Pages = frame({ Size = UDim2.fromScale(1, 1), ClipsDescendants = true, Parent = panel })
+
+	-- side menu with tab names (text only) ---------------------------------------------------
+	self.Shade = create("TextButton", {
+		Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 1, -52), Position = UDim2.fromOffset(0, 52),
+		BackgroundColor3 = Color3.new(), BackgroundTransparency = 1, Visible = false, ZIndex = 5, Parent = main,
+	})
+	self:Connect(self.Shade.Activated, function() self:SetMenu(false) end)
+
+	self.Drawer = frame({
+		Size = UDim2.new(0, 170, 1, -52), Position = UDim2.new(0, -171, 0, 52),
+		BackgroundColor3 = Theme.Panel, ZIndex = 6, Parent = main,
+	})
+	frame({ Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, 0, 0, 0), BackgroundColor3 = Theme.Border, Parent = self.Drawer })
+	self.TabList = frame({ Size = UDim2.new(1, -20, 1, -80), Position = UDim2.fromOffset(10, 16), Parent = self.Drawer },
+		{ create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	self.BottomList = frame({ Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 1, -52), Parent = self.Drawer })
+
+	-- hide key -------------------------------------------------------------------------------
+	self:Connect(UserInputService.InputBegan, function(input, processed)
+		if processed or self.Capturing or UserInputService:GetFocusedTextBox() then return end
+		if input.KeyCode == self.HideKey and self.HideKey ~= Enum.KeyCode.Unknown then
+			self:SetHidden(not self.Hidden)
 		end
+	end)
+end
+
+function Window:_makeDraggable(handle)
+	local dragging, startPos, startInput = false, nil, nil
+	self:Connect(handle.InputBegan, function(input)
+		if isPointer(input) then
+			dragging, startPos, startInput = true, self.Main.Position, input.Position
+		end
+	end)
+	self:Connect(UserInputService.InputEnded, function(input)
+		if isPointer(input) then dragging = false end
+	end)
+	self:Connect(UserInputService.InputChanged, function(input)
+		if dragging and isMove(input) then
+			local delta = input.Position - startInput
+			tween(self.Main, {
+				Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y),
+			}, 0.15)
+		end
+	end)
+end
+
+function Window:SetMenu(open)
+	self.MenuOpen = open
+	self.Shade.Visible = true
+	tween(self.Drawer, { Position = UDim2.new(0, open and 0 or -171, 0, 52) }, 0.45)
+	tween(self.Shade, { BackgroundTransparency = open and 0.5 or 1 }, 0.4)
+	if not open then
+		task.delay(0.4, function()
+			if not self.MenuOpen and self.Shade.Parent then self.Shade.Visible = false end
+		end)
 	end
 end
 
--- a row: checkbox + name/description on the left, control on the right
-function Tab:_row(o: {Name: string, Desc: string?}, h: number?, plain: boolean?): (any, any, () -> boolean)
-	self.n += 1
-	local rh = (h or CTRL_H) + 30
-	local row = new("Frame", {Size = UDim2.new(1, 0, 0, rh), BackgroundTransparency = 1, LayoutOrder = self.n, Parent = self.page})
+function Window:SetHidden(hidden)
+	self.Hidden = hidden
+	if self.MenuOpen then self:SetMenu(false) end
+	if hidden then
+		tween(self.Scale, { Scale = 0.96 }, 0.2)
+		task.delay(0.15, function()
+			if self.Hidden and self.Main.Parent then self.Main.Visible = false end
+		end)
+	else
+		self.Main.Visible = true
+		self.Scale.Scale = 0.96
+		tween(self.Scale, { Scale = 1 }, 0.3)
+	end
+end
+
+function Window:Unload()
+	for _, c in self.Connections do c:Disconnect() end
+	table.clear(self.Connections)
+	tween(self.Scale, { Scale = 0.94 }, 0.25)
+	task.delay(0.2, function() self.Gui:Destroy() end)
+end
+
+function Window:Select(tab)
+	for _, t in self.Tabs do
+		local on = t == tab
+		t.Page.Visible = on
+		t.Button.Font = on and FONT_BOLD or FONT
+		tween(t.Button, { TextColor3 = on and Theme.White or Theme.SubText }, 0.25)
+	end
+	tab.Page.CanvasPosition = Vector2.zero
+	self.Current = tab
+	self.Title.Text = tab.Name
+end
+
+function Window:_buildSettings()
+	local settings = self:Tab("Settings", true)
+	settings:Keybind({
+		Name = "Hide / show UI", Desc = "Hides and brings back the window", Default = self.HideKey,
+		Callback = function(key) self.HideKey = key end,
+	})
+	settings:Button({
+		Name = "Close UI", Desc = "Unloads everything", Text = "Unload",
+		Callback = function() self:Unload() end,
+	})
+end
+
+----------------------------------------------------------------------------------------------------
+-- Tabs
+----------------------------------------------------------------------------------------------------
+
+function Window:Tab(name, pinnedBottom)
+	local page = create("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 2, ScrollBarImageColor3 = Color3.fromRGB(70, 30, 32), Parent = self.Pages,
+	}, {
+		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }),
+		create("UIPadding", {
+			PaddingTop = UDim.new(0, 18), PaddingBottom = UDim.new(0, 24),
+			PaddingLeft = UDim.new(0, 34), PaddingRight = UDim.new(0, 30),
+		}),
+	})
+
+	local button = text({
+		ClassName = "TextButton", Text = name, TextSize = 13.5, TextColor3 = Theme.SubText, AutoButtonColor = false,
+		TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = #self.Tabs,
+		Parent = pinnedBottom and self.BottomList or self.TabList,
+	})
+	create("UIPadding", { PaddingLeft = UDim.new(0, 14), Parent = button })
+
+	local tab = setmetatable({ Window = self, Name = name, Page = page, Button = button, Count = 0 }, Tab)
+	table.insert(self.Tabs, tab)
+
+	-- hover only brightens the text
+	self:Connect(button.MouseEnter, function()
+		if self.Current ~= tab then tween(button, { TextColor3 = Theme.Text }, 0.2) end
+	end)
+	self:Connect(button.MouseLeave, function()
+		if self.Current ~= tab then tween(button, { TextColor3 = Theme.SubText }, 0.2) end
+	end)
+	self:Connect(button.Activated, function()
+		self:Select(tab)
+		self:SetMenu(false)
+	end)
+
+	if not self.Current and not pinnedBottom then self:Select(tab) end
+	return tab
+end
+
+-- Builds one row: checkbox + name/description on the left, a control area on the right.
+-- Returns the control area and the row. Unticking the checkbox dims and blocks the control.
+function Tab:_row(options, controlHeight)
+	local window = self.Window
+	self.Count += 1
+	controlHeight = controlHeight or CONTROL_H
+
+	local row = frame({ Size = UDim2.new(1, 0, 0, controlHeight + ROW_PAD * 2), LayoutOrder = self.Count, Parent = self.Page })
+	local midY = ROW_PAD + controlHeight / 2
+
+	-- checkbox (drawn tick)
+	local box, boxGlow = glowBox(row, UDim2.fromOffset(18, 18), UDim2.new(0, -20, 0, midY - 9), 6)
+	local tick = frame({ Size = UDim2.fromScale(1, 1), Parent = box })
+	local tickLines = {
+		line(tick, 5, 2, Vector2.new(6.6, 10), 45, Theme.Tick),
+		line(tick, 9, 2, Vector2.new(10.4, 8.6), -50, Theme.Tick),
+	}
+	local boxHit = hitbox(box, 3)
+
+	-- labels
+	local hasDesc = options.Desc ~= nil and options.Desc ~= ""
+	text({
+		Text = options.Name or "", Font = FONT_BOLD, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, -CONTROL_W - 24, 0, 17), Position = UDim2.new(0, 10, 0, midY - (hasDesc and 17 or 8.5)), Parent = row,
+	})
+	local desc = hasDesc and text({
+		Text = options.Desc, TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.new(1, -CONTROL_W - 24, 0, 15),
+		Position = UDim2.new(0, 10, 0, midY + 2), Parent = row,
+	}) or nil
+
+	-- control area
+	local control = frame({
+		Size = UDim2.fromOffset(CONTROL_W, controlHeight), AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, ROW_PAD), Parent = row,
+	})
+
+	-- cover used when the row is disabled: panel-coloured, fades in, swallows clicks
+	local cover = create("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 8, 1, 8), Position = UDim2.fromOffset(-4, -4), Visible = false, ZIndex = 20, Parent = control,
+	})
+
 	local enabled = true
-	local ck = glowBox({Class = "TextButton", Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, -18, 0.5, -9), Parent = row})
-	local ckBox = ck.Parent
-	ckBox.UICorner.CornerRadius = UDim.new(0, 6)
-	local tick = label("✓", 12, Color3.fromRGB(255, 154, 157), true, {Size = UDim2.fromScale(1, 1), Parent = ck})
-	label(o.Name, 14, C.tx, true, {Size = UDim2.new(1, -CTRL_W - 20, 0, 17), Position = UDim2.new(0, 12, 0.5, o.Desc and -17 or -8), TextXAlignment = Enum.TextXAlignment.Left, Parent = row})
-	local desc = o.Desc and label(o.Desc, 12, C.sub, false, {Size = UDim2.new(1, -CTRL_W - 20, 0, 15), Position = UDim2.new(0, 12, 0.5, 3),
-		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row})
-	local holder = new("Frame", {Size = UDim2.fromOffset(CTRL_W, h or CTRL_H), Position = UDim2.new(1, 0, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5),
-		BackgroundTransparency = 1, Parent = row})
-	local block = new("TextButton", {Text = "", Size = holder.Size, Position = holder.Position, AnchorPoint = holder.AnchorPoint, BackgroundTransparency = 1, Visible = false, ZIndex = 5, Parent = row})
-	self.win.on(ck.Activated, function()
+	window:Connect(boxHit.Activated, function()
 		enabled = not enabled
-		block.Visible = not enabled
-		tw(tick, {TextTransparency = enabled and 0 or 1}, 0.2)
-		ckBox.UIGradient.Enabled = enabled
-		tw(ckBox, {BackgroundColor3 = enabled and C.white or C.well}, 0.3)
-		fade(holder, enabled)
-		if desc then tw(desc, {TextTransparency = enabled and 0 or 0.5}, 0.3) end
+		tween(boxGlow, { BackgroundTransparency = enabled and 0 or 1 }, 0.25)
+		for _, l in tickLines do tween(l, { BackgroundTransparency = enabled and 0 or 1 }, 0.2) end
+		if desc then tween(desc, { TextTransparency = enabled and 0 or 0.5 }, 0.25) end
+		if not enabled then cover.Visible = true end
+		local t = tween(cover, { BackgroundTransparency = enabled and 1 or 0.35 }, 0.25)
+		if enabled then
+			t.Completed:Once(function() if enabled then cover.Visible = false end end)
+		end
 	end)
-	return holder, row, function() return enabled end
+
+	return control, row
 end
 
-function Tab:Toggle(o: {Name: string, Desc: string?, Default: boolean?, Callback: ((boolean) -> ())?})
-	local holder = self:_row(o, 24)
-	local state = o.Default or false
-	local tr = new("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(44, 24), Position = UDim2.fromScale(1, 0), AnchorPoint = Vector2.new(1, 0),
-		BackgroundColor3 = C.well, BorderSizePixel = 0, Parent = holder}, {corner(12)})
-	local g = grad(C.gTop, C.gBot); g.Parent = tr
-	local knob = new("Frame", {Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(4, 4), BackgroundColor3 = C.knobOff, BorderSizePixel = 0, Parent = tr}, {corner(8)})
-	local kg = grad(C.dotTop, C.dotBot); kg.Parent = knob
-	local function set(v: boolean, silent: boolean?)
-		state = v
-		g.Enabled, kg.Enabled = v, v
-		tw(tr, {BackgroundColor3 = v and C.white or C.well}, 0.35)
-		tw(knob, {Position = UDim2.fromOffset(v and 24 or 4, 4), BackgroundColor3 = v and C.white or C.knobOff}, 0.39)
-		if not silent and o.Callback then task.spawn(o.Callback, v) end
+----------------------------------------------------------------------------------------------------
+-- Elements
+----------------------------------------------------------------------------------------------------
+
+function Tab:Toggle(options)
+	local window = self.Window
+	local control = self:_row(options, 24)
+	local state = false
+
+	local track, trackGlow = glowBox(control, UDim2.fromOffset(44, 24), UDim2.new(1, -44, 0, 0), 12)
+	local knob = frame({ Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(4, 4), BackgroundColor3 = Theme.KnobOff, Parent = track }, { corner(8) })
+	local knobGlow = frame({ Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.White, Parent = knob },
+		{ corner(8), gradient(Theme.DotTop, Theme.DotBottom) })
+	local hit = hitbox(track, 3)
+
+	local function set(value, silent)
+		state = value and true or false
+		tween(trackGlow, { BackgroundTransparency = state and 0 or 1 }, 0.3)
+		tween(knobGlow, { BackgroundTransparency = state and 0 or 1 }, 0.3)
+		tween(knob, { Position = UDim2.fromOffset(state and 24 or 4, 4) }, 0.35)
+		if not silent and options.Callback then task.spawn(options.Callback, state) end
 	end
-	self.win.on(tr.Activated, function() set(not state) end)
-	set(state, true)
-	return {Set = set, Get = function() return state end}
+
+	window:Connect(hit.Activated, function() set(not state) end)
+	set(options.Default, true)
+	return { Set = set, Get = function() return state end }
 end
 
-function Tab:Segmented(o: {Name: string, Desc: string?, Options: {string}, Default: number?, Callback: ((string, number) -> ())?})
-	local holder = self:_row(o)
-	local n = #o.Options
-	new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.well, BorderSizePixel = 0, Parent = holder}, {corner(10)})
-	local ind = glowBox({Size = UDim2.new(1 / n, -6 / n, 1, -6), Position = UDim2.fromOffset(3, 3), Parent = holder})
-	ind:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 7)
-	local btns = {}
-	local function set(i: number, silent: boolean?)
-		tw(ind, {Position = UDim2.new((i - 1) / n, 3 - 6 * (i - 1) / n, 0, 3)}, 0.45)
-		for j, b in btns do b.Font = j == i and Enum.Font.GothamBold or Enum.Font.GothamMedium; tw(b, {TextColor3 = j == i and C.white or C.sub}, 0.3) end
-		if not silent and o.Callback then task.spawn(o.Callback, o.Options[i], i) end
+function Tab:Segmented(options)
+	local window = self.Window
+	local control = self:_row(options)
+	local list = options.Options or { "One", "Two" }
+	local count = #list
+	local index = 1
+
+	frame({ Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Well, Parent = control }, { corner(10) })
+	local indicator = glowBox(control, UDim2.new(1 / count, -6 / count, 1, -6), UDim2.fromOffset(3, 3), 7)
+
+	local buttons = {}
+	local function set(i, silent)
+		index = math.clamp(i, 1, count)
+		tween(indicator, { Position = UDim2.new((index - 1) / count, 3 - 6 * (index - 1) / count, 0, 3) }, 0.4)
+		for j, b in buttons do
+			b.Font = j == index and FONT_BOLD or FONT
+			tween(b, { TextColor3 = j == index and Theme.White or Theme.SubText }, 0.25)
+		end
+		if not silent and options.Callback then task.spawn(options.Callback, list[index], index) end
 	end
-	for i, txt in o.Options do
-		btns[i] = label(txt, 12, C.sub, false, {Class = "TextButton", Size = UDim2.fromScale(1 / n, 1), Position = UDim2.fromScale((i - 1) / n, 0), ZIndex = 2, Parent = holder})
-		self.win.on(btns[i].Activated, function() set(i) end)
+
+	for i, name in list do
+		local b = text({
+			ClassName = "TextButton", Text = name, TextColor3 = Theme.SubText, AutoButtonColor = false,
+			Size = UDim2.fromScale(1 / count, 1), Position = UDim2.fromScale((i - 1) / count, 0), ZIndex = 2, Parent = control,
+		})
+		buttons[i] = b
+		window:Connect(b.Activated, function() if i ~= index then set(i) end end)
 	end
-	set(o.Default or 1, true)
-	return {Set = set}
+
+	set(options.Default or 1, true)
+	return { Set = set, Get = function() return list[index], index end }
 end
 
-function Tab:Dropdown(o: {Name: string, Desc: string?, Options: {string}, Default: string?, Callback: ((string) -> ())?})
-	local holder, row = self:_row(o)
-	local base = row.Size.Y.Offset
-	holder.ClipsDescendants = false
-	local cur = glowBox({Class = "TextButton", Text = "", AutoButtonColor = false, Parent = holder})
-	local txt = label(o.Default or o.Options[1], 12, C.white, true, {Size = UDim2.fromScale(1, 1), Parent = cur})
-	local arrow = label("⌄", 14, Color3.fromRGB(255, 179, 181), true, {Size = UDim2.fromOffset(20, 34), Position = UDim2.new(1, -30, 0, -3), Parent = cur})
-	-- the list opens by growing the row, so it is never clipped by the scrolling panel
-	local list = new("Frame", {Size = UDim2.fromOffset(CTRL_W, 0), Position = UDim2.new(1, 0, 0, base - 12), AnchorPoint = Vector2.new(1, 0),
-		BackgroundColor3 = Color3.fromRGB(26, 11, 11), BorderSizePixel = 0, ClipsDescendants = true, Parent = row},
-		{corner(10), new("UIListLayout", {Padding = UDim.new(0, 2)}), new("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4)})})
-	local isOpen, opts = false, {}
-	local full = #o.Options * 30 + 8
-	local function toggle(v: boolean)
-		isOpen = v
-		tw(list, {Size = UDim2.fromOffset(CTRL_W, v and full or 0)}, 0.39)
-		tw(row, {Size = UDim2.new(1, 0, 0, base + (v and full - 4 or 0))}, 0.39)
-		tw(arrow, {Rotation = v and 180 or 0}, 0.42)
+function Tab:Dropdown(options)
+	local window = self.Window
+	local control, row = self:_row(options)
+	local list = options.Options or {}
+	local closedHeight = row.Size.Y.Offset
+	local listHeight = #list * 28 + 8
+	local open = false
+	local current = options.Default or list[1] or ""
+
+	glowBox(control, UDim2.fromScale(1, 1))
+	local label = text({ Text = current, Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = control })
+
+	-- drawn arrow
+	local arrow = frame({ Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -19, 0.5, 0), ZIndex = 2, Parent = control })
+	line(arrow, 6, 2, Vector2.new(5, 7), 45, Theme.Tick)
+	line(arrow, 6, 2, Vector2.new(9, 7), -45, Theme.Tick)
+
+	-- the list opens by growing the row, so the scrolling panel never cuts it off
+	local menu = frame({
+		Size = UDim2.fromOffset(CONTROL_W, 0), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, ROW_PAD + CONTROL_H + 6),
+		BackgroundColor3 = Theme.Menu, ClipsDescendants = true, Parent = row,
+	}, {
+		corner(10),
+		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }),
+		create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+	})
+
+	local function setOpen(value)
+		open = value
+		tween(menu, { Size = UDim2.fromOffset(CONTROL_W, open and listHeight or 0) }, 0.35)
+		tween(row, { Size = UDim2.new(1, 0, 0, closedHeight + (open and listHeight + 6 or 0)) }, 0.35)
+		tween(arrow, { Rotation = open and 180 or 0 }, 0.35)
 	end
-	holder.Position = UDim2.new(1, 0, 0, base / 2)
-	local function pick(v: string, silent: boolean?)
-		txt.Text = v
-		for k, b in opts do b.Font = k == v and Enum.Font.GothamBold or Enum.Font.GothamMedium; b.TextColor3 = k == v and C.tx or C.sub end
-		if not silent and o.Callback then task.spawn(o.Callback, v) end
+
+	local items = {}
+	local function set(value, silent)
+		current = value
+		label.Text = value
+		for name, item in items do
+			item.Font = name == value and FONT_BOLD or FONT
+			tween(item, { TextColor3 = name == value and Theme.Text or Theme.SubText }, 0.2)
+		end
+		if not silent and options.Callback then task.spawn(options.Callback, value) end
 	end
-	for _, v in o.Options do
-		local b = label(v, 12.5, C.sub, false, {Class = "TextButton", Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left, Parent = list})
-		new("UIPadding", {PaddingLeft = UDim.new(0, 10), Parent = b})
-		opts[v] = b
-		self.win.on(b.MouseEnter, function() tw(b, {TextColor3 = C.tx}, 0.2) end)
-		self.win.on(b.MouseLeave, function() if txt.Text ~= v then tw(b, {TextColor3 = C.sub}, 0.2) end end)
-		self.win.on(b.Activated, function() pick(v); toggle(false) end)
+
+	for i, name in list do
+		local item = text({
+			ClassName = "TextButton", Text = name, TextSize = 12.5, TextColor3 = Theme.SubText, AutoButtonColor = false,
+			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = i, Parent = menu,
+		})
+		create("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = item })
+		items[name] = item
+		window:Connect(item.MouseEnter, function() tween(item, { TextColor3 = Theme.Text }, 0.15) end)
+		window:Connect(item.MouseLeave, function()
+			if current ~= name then tween(item, { TextColor3 = Theme.SubText }, 0.15) end
+		end)
+		window:Connect(item.Activated, function()
+			if current ~= name then set(name) end
+			setOpen(false)
+		end)
 	end
-	self.win.on(cur.Activated, function() toggle(not isOpen) end)
-	pick(txt.Text, true)
-	return {Set = pick}
+
+	window:Connect(hitbox(control, 3).Activated, function() setOpen(not open) end)
+	set(current, true)
+	return { Set = set, Get = function() return current end }
 end
 
-function Tab:Stepper(o: {Name: string, Desc: string?, Default: number?})
-	local holder = self:_row(o)
-	local box = glowBox({Parent = holder})
-	local v = label(tostring(o.Default or 20), 12, C.white, true, {Size = UDim2.fromScale(1, 1), Parent = box})
-	return {Set = function(n: number) v.Text = tostring(math.floor(n)) end}
+function Tab:Stepper(options)
+	local control = self:_row(options)
+	glowBox(control, UDim2.fromScale(1, 1))
+	local value = math.floor(options.Default or 0)
+	local label = text({ Text = tostring(value), Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = control })
+	return {
+		Set = function(n) value = math.floor(n); label.Text = tostring(value) end,
+		Get = function() return value end,
+	}
 end
 
--- shared drag helper for sliders: calls f(fraction 0..1) while dragging
-local function dragOn(win: any, hit: GuiObject, f: (number, boolean) -> ())
-	local active = false
-	local function at(x: number) return math.clamp((x - hit.AbsolutePosition.X - 7) / (hit.AbsoluteSize.X - 14), 0, 1) end
-	win.on(hit.InputBegan, function(i: InputObject)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then active = true; f(at(i.Position.X), true) end
-	end)
-	win.on(UIS.InputChanged, function(i: InputObject)
-		if active and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then f(at(i.Position.X), true) end
-	end)
-	win.on(UIS.InputEnded, function(i: InputObject)
-		if active and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then active = false; f(-1, false) end
-	end)
-end
-
-local function thumb(parent: Instance): (any, any)
-	local t = new("Frame", {Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.white, BorderSizePixel = 0, ZIndex = 3, Parent = parent},
-		{corner(7), grad(C.dotTop, C.dotBot)})
-	local bub = label("", 11.5, C.white, true, {Size = UDim2.fromOffset(34, 20), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -4),
-		BackgroundTransparency = 1, TextTransparency = 1, BackgroundColor3 = Color3.fromRGB(74, 23, 26), ZIndex = 4, Parent = t}, nil)
-	bub:SetAttribute("nofade", true)
-	corner(7).Parent = bub
-	return t, bub
-end
-local function showBub(b: any, v: boolean) tw(b, {BackgroundTransparency = v and 0 or 1, TextTransparency = v and 0 or 1}, 0.2) end
-
-local function track(holder: Instance): (any, any)
-	holder.ClipsDescendants = false
-	local hit = new("Frame", {Size = UDim2.new(1, 0, 0, 24), Position = UDim2.fromScale(0, 0.5), AnchorPoint = Vector2.new(0, 0.5), BackgroundTransparency = 1, Parent = holder})
-	new("Frame", {Size = UDim2.new(1, 0, 0, 6), Position = UDim2.fromScale(0, 0.5), AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = C.well, BorderSizePixel = 0, Parent = hit}, {corner(3)})
-	local fill = new("Frame", {Size = UDim2.new(0, 0, 0, 6), Position = UDim2.fromScale(0, 0.5), AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = C.white, BorderSizePixel = 0, Parent = hit},
-		{corner(3), new("UIGradient", {Color = ColorSequence.new(Color3.fromRGB(205, 74, 78), Color3.fromRGB(130, 47, 50))})})
+-- shared track for Slider and Range
+local function makeTrack(control)
+	local hit = create("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 22), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Parent = control,
+	})
+	frame({ Size = UDim2.new(1, 0, 0, 6), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = Theme.Well, Parent = hit }, { corner(3) })
+	local fill = frame({
+		Size = UDim2.new(0, 0, 0, 6), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = Theme.White, Parent = hit,
+	}, { corner(3), create("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(210, 76, 80), Color3.fromRGB(135, 48, 51)) }) })
 	return hit, fill
 end
-local function xAt(p: number) return UDim2.new(p, 7 - 14 * p, 0.5, 0) end
 
-function Tab:Slider(o: {Name: string, Desc: string?, Min: number?, Max: number?, Default: number?, Callback: ((number) -> ())?})
-	local plain = self:_row(o, 16, true) -- plain frame: a CanvasGroup would clip the value bubble
-	local mn, mx = o.Min or 0, o.Max or 100
-	local val = o.Default or 60
-	local hit, fill = track(plain)
-	local t, bub = thumb(hit)
-	local function set(v: number, silent: boolean?)
-		local nv = math.clamp(math.floor(v + 0.5), mn, mx)
-		local changed = nv ~= val
-		val = nv
-		local p = (val - mn) / (mx - mn)
-		t.Position = xAt(p); fill.Size = UDim2.new(p, 7 - 14 * p, 0, 6); bub.Text = tostring(val)
-		if changed and not silent and o.Callback then task.spawn(o.Callback, val) end
-	end
-	dragOn(self.win, hit, function(p: number, down: boolean)
-		showBub(bub, down)
-		if p >= 0 then set(mn + p * (mx - mn)) end
-	end)
-	set(val, true)
-	return {Set = set, Get = function() return val end}
+local function makeThumb(parent)
+	local thumb = frame({ Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Theme.White, ZIndex = 3, Parent = parent },
+		{ corner(7), gradient(Theme.DotTop, Theme.DotBottom) })
+	local bubble = text({
+		Text = "", Font = FONT_BOLD, TextSize = 11.5, TextColor3 = Theme.White, TextTransparency = 1,
+		BackgroundColor3 = Theme.Bubble, BackgroundTransparency = 1, Size = UDim2.fromOffset(34, 20),
+		AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -6), ZIndex = 4, Parent = thumb,
+	})
+	corner(7).Parent = bubble
+	return thumb, bubble
 end
 
-function Tab:Range(o: {Name: string, Desc: string?, Min: number?, Max: number?, Default: {number}?, Callback: ((number, number) -> ())?})
-	local plain = self:_row(o, 16, true) -- plain frame: a CanvasGroup would clip the value bubble
-	local mn, mx = o.Min or 0, o.Max or 100
-	local lo, hi = (o.Default or {20, 80})[1], (o.Default or {20, 80})[2]
-	local hit, fill = track(plain)
-	local t1, b1 = thumb(hit)
-	local t2, b2 = thumb(hit)
-	local which: number? = nil
+local function showBubble(bubble, visible)
+	tween(bubble, { BackgroundTransparency = visible and 0 or 1, TextTransparency = visible and 0 or 1 }, 0.18)
+end
+
+-- position along the track, keeping the 7px thumb radius inside both ends
+local function along(p) return UDim2.new(p, 7 - 14 * p, 0.5, 0) end
+
+-- calls onMove(fraction) while dragging, onEnd() when released
+local function dragTrack(window, hit, onStart, onMove, onEnd)
+	local dragging = false
+	local function fraction(x)
+		return math.clamp((x - hit.AbsolutePosition.X - 7) / math.max(hit.AbsoluteSize.X - 14, 1), 0, 1)
+	end
+	window:Connect(hit.InputBegan, function(input)
+		if isPointer(input) then
+			dragging = true
+			onStart(fraction(input.Position.X))
+		end
+	end)
+	window:Connect(UserInputService.InputChanged, function(input)
+		if dragging and isMove(input) then onMove(fraction(input.Position.X)) end
+	end)
+	window:Connect(UserInputService.InputEnded, function(input)
+		if dragging and isPointer(input) then
+			dragging = false
+			onEnd()
+		end
+	end)
+end
+
+function Tab:Slider(options)
+	local min, max = options.Min or 0, options.Max or 100
+	local control = self:_row(options, 20)
+	local hit, fill = makeTrack(control)
+	local thumb, bubble = makeThumb(hit)
+	local value
+
+	local function set(v, silent)
+		local new = math.clamp(math.floor(v + 0.5), min, max)
+		local changed = new ~= value
+		value = new
+		local p = (value - min) / (max - min)
+		thumb.Position = along(p)
+		fill.Size = UDim2.new(p, 7 - 14 * p, 0, 6)
+		bubble.Text = tostring(value)
+		if changed and not silent and options.Callback then task.spawn(options.Callback, value) end
+	end
+
+	local function fromFraction(p) set(min + p * (max - min)) end
+	dragTrack(self.Window, hit,
+		function(p) showBubble(bubble, true); fromFraction(p) end,
+		fromFraction,
+		function() showBubble(bubble, false) end)
+
+	set(options.Default or min, true)
+	return { Set = set, Get = function() return value end }
+end
+
+function Tab:Range(options)
+	local min, max = options.Min or 0, options.Max or 100
+	local default = options.Default or { min, max }
+	local lo, hi = default[1], default[2]
+	local control = self:_row(options, 20)
+	local hit, fill = makeTrack(control)
+	local thumbLo, bubbleLo = makeThumb(hit)
+	local thumbHi, bubbleHi = makeThumb(hit)
+	local active -- "lo" or "hi"
+
 	local function draw()
-		local p1, p2 = (lo - mn) / (mx - mn), (hi - mn) / (mx - mn)
-		t1.Position, t2.Position = xAt(p1), xAt(p2)
-		fill.Position = UDim2.new(p1, 7 - 14 * p1, 0.5, 0)
-		fill.Size = UDim2.new(p2 - p1, -14 * (p2 - p1), 0, 6)
-		b1.Text, b2.Text = tostring(lo), tostring(hi)
+		local pLo, pHi = (lo - min) / (max - min), (hi - min) / (max - min)
+		thumbLo.Position, thumbHi.Position = along(pLo), along(pHi)
+		fill.Position = UDim2.new(pLo, 7 - 14 * pLo, 0.5, 0)
+		fill.Size = UDim2.new(pHi - pLo, -14 * (pHi - pLo), 0, 6)
+		bubbleLo.Text, bubbleHi.Text = tostring(lo), tostring(hi)
 	end
-	dragOn(self.win, hit, function(p: number, down: boolean)
-		if p < 0 then showBub(b1, false); showBub(b2, false); which = nil; return end
-		local v = math.floor(mn + p * (mx - mn) + 0.5)
-		if not which then which = math.abs(v - lo) <= math.abs(v - hi) and v <= hi and 1 or 2; showBub(which == 1 and b1 or b2, true) end
-		local plo, phi = lo, hi
-		if which == 1 then lo = math.min(v, hi) else hi = math.max(v, lo) end
-		if lo == plo and hi == phi then return end
-		draw()
-		if o.Callback then task.spawn(o.Callback, lo, hi) end
-	end)
-	draw()
-	return {Get = function() return lo, hi end}
-end
 
-local function textInput(self: any, o: any, h: number, multi: boolean?): any
-	local holder = self:_row(o, h)
-	local box = glowBox({Class = "TextBox", Size = UDim2.fromScale(1, 1), Text = o.Default or "", PlaceholderText = o.Placeholder or "",
-		PlaceholderColor3 = Color3.fromRGB(190, 150, 150), TextColor3 = C.white, Font = Enum.Font.GothamBold, TextSize = 12,
-		ClearTextOnFocus = false, MultiLine = multi or false, TextWrapped = multi or false,
-		TextYAlignment = multi and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center, Parent = holder})
-	new("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, multi and 10 or 0), Parent = box})
-	return box
-end
+	local function move(p)
+		local v = math.floor(min + p * (max - min) + 0.5)
+		local oldLo, oldHi = lo, hi
+		if active == "lo" then lo = math.min(v, hi) else hi = math.max(v, lo) end
+		if lo ~= oldLo or hi ~= oldHi then
+			draw()
+			if options.Callback then task.spawn(options.Callback, lo, hi) end
+		end
+	end
 
-function Tab:TextBox(o: {Name: string, Desc: string?, Placeholder: string?, Default: string?, Callback: ((string) -> ())?})
-	local box = textInput(self, o, CTRL_H)
-	self.win.on(box.FocusLost, function() if o.Callback then task.spawn(o.Callback, box.Text) end end)
-	return box
-end
-
-function Tab:TextArea(o: {Name: string, Desc: string?, Placeholder: string?, Default: string?, Callback: ((string) -> ())?})
-	local box = textInput(self, o, 76, true)
-	self.win.on(box.FocusLost, function() if o.Callback then task.spawn(o.Callback, box.Text) end end)
-	return box
-end
-
-function Tab:Number(o: {Name: string, Desc: string?, Min: number?, Max: number?, Default: number?, Callback: ((number) -> ())?})
-	o.Default = tostring(o.Default or 50) :: any
-	local box = textInput(self, o, CTRL_H)
-	local mn, mx = o.Min or 0, o.Max or 999
-	self.win.on(box:GetPropertyChangedSignal("Text"), function()
-		local clean = box.Text:gsub("%D", ""):sub(1, #tostring(mx))
-		if clean ~= box.Text then box.Text = clean end
-	end)
-	self.win.on(box.FocusLost, function()
-		local n = math.clamp(tonumber(box.Text) or mn, mn, mx)
-		box.Text = tostring(n)
-		if o.Callback then task.spawn(o.Callback, n) end
-	end)
-	return box
-end
-
-function Tab:Keybind(o: {Name: string, Desc: string?, Default: Enum.KeyCode?, Callback: ((Enum.KeyCode) -> ())?})
-	local holder = self:_row(o)
-	local key = o.Default or Enum.KeyCode.F
-	local b = glowBox({Class = "TextButton", Text = key.Name, AutoButtonColor = false, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextSize = 12, Parent = holder})
-	local win = self.win
-	win.on(b.Activated, function()
-		if win.capturing then return end
-		win.capturing = true
-		b.Text = "Press a key..."; tw(b, {TextColor3 = Color3.fromRGB(255, 179, 181)}, 0.2)
-		local c: RBXScriptConnection
-		c = UIS.InputBegan:Connect(function(i: InputObject)
-			if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
-			c:Disconnect()
-			if i.KeyCode ~= Enum.KeyCode.Escape then
-				key = (i.KeyCode == Enum.KeyCode.Backspace) and Enum.KeyCode.Unknown or i.KeyCode
-				if o.Callback then task.spawn(o.Callback, key) end
-			end
-			b.Text = key == Enum.KeyCode.Unknown and "None" or key.Name
-			tw(b, {TextColor3 = C.white}, 0.2)
-			task.defer(function() win.capturing = false end)
+	dragTrack(self.Window, hit,
+		function(p)
+			local v = min + p * (max - min)
+			if lo == hi then active = v < lo and "lo" or "hi"
+			else active = math.abs(v - lo) <= math.abs(v - hi) and "lo" or "hi" end
+			showBubble(active == "lo" and bubbleLo or bubbleHi, true)
+			move(p)
+		end,
+		move,
+		function()
+			showBubble(bubbleLo, false)
+			showBubble(bubbleHi, false)
 		end)
-		table.insert(win.conns, c)
+
+	draw()
+	return {
+		Set = function(a, b) lo, hi = math.min(a, b), math.max(a, b); draw() end,
+		Get = function() return lo, hi end,
+	}
+end
+
+-- shared builder for TextBox / TextArea / Number
+local function makeInput(tab, options, height, multiline)
+	local control = tab:_row(options, height)
+	local _, glow = glowBox(control, UDim2.fromScale(1, 1))
+	local box = create("TextBox", {
+		Text = tostring(options.Default or ""), PlaceholderText = options.Placeholder or "",
+		PlaceholderColor3 = Color3.fromRGB(196, 150, 152), TextColor3 = Theme.White, Font = FONT_BOLD, TextSize = 12,
+		BackgroundTransparency = 1, ClearTextOnFocus = false, MultiLine = multiline or false, TextWrapped = multiline or false,
+		TextXAlignment = multiline and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center,
+		TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+		Size = UDim2.new(1, -24, 1, multiline and -20 or 0), Position = UDim2.fromOffset(12, multiline and 10 or 0),
+		ClipsDescendants = true, ZIndex = 2, Parent = control,
+	})
+	-- slightly brighter while typing
+	tab.Window:Connect(box.Focused, function() glow.UIGradient.Offset = Vector2.new(0, -0.15) end)
+	tab.Window:Connect(box.FocusLost, function() glow.UIGradient.Offset = Vector2.zero end)
+	return box
+end
+
+function Tab:TextBox(options)
+	local box = makeInput(self, options, CONTROL_H)
+	self.Window:Connect(box.FocusLost, function()
+		if options.Callback then task.spawn(options.Callback, box.Text) end
 	end)
-	return {Get = function() return key end}
+	return { Set = function(s) box.Text = s end, Get = function() return box.Text end }
 end
 
-function Tab:Button(o: {Name: string, Desc: string?, Text: string?, Callback: (() -> ())?})
-	local holder = self:_row(o)
-	local b = glowBox({Class = "TextButton", Text = o.Text or "Button", AutoButtonColor = false, TextColor3 = C.white, Font = Enum.Font.GothamBold, TextSize = 12, Parent = holder})
-	local s = new("UIScale", {Parent = b.Parent})
-	self.win.on(b.MouseButton1Down, function() tw(s, {Scale = 0.96}, 0.06) end)
-	self.win.on(b.MouseButton1Up, function() tw(s, {Scale = 1}, 0.27) end)
-	self.win.on(b.MouseLeave, function() tw(s, {Scale = 1}, 0.27) end)
-	self.win.on(b.Activated, function() if o.Callback then task.spawn(o.Callback) end end)
-	return b
+function Tab:TextArea(options)
+	local box = makeInput(self, options, 76, true)
+	self.Window:Connect(box.FocusLost, function()
+		if options.Callback then task.spawn(options.Callback, box.Text) end
+	end)
+	return { Set = function(s) box.Text = s end, Get = function() return box.Text end }
 end
 
-return Lib
+function Tab:Number(options)
+	local min, max = options.Min or 0, options.Max or 999
+	options.Default = options.Default or min
+	local box = makeInput(self, options, CONTROL_H)
+	local value = tonumber(box.Text) or min
+
+	self.Window:Connect(box:GetPropertyChangedSignal("Text"), function()
+		local digits = box.Text:gsub("%D", ""):sub(1, #tostring(max))
+		if digits ~= box.Text then box.Text = digits end
+	end)
+	self.Window:Connect(box.FocusLost, function()
+		local n = math.clamp(tonumber(box.Text) or value, min, max)
+		box.Text = tostring(n)
+		if n ~= value then
+			value = n
+			if options.Callback then task.spawn(options.Callback, n) end
+		end
+	end)
+	return {
+		Set = function(n) value = math.clamp(n, min, max); box.Text = tostring(value) end,
+		Get = function() return value end,
+	}
+end
+
+function Tab:Keybind(options)
+	local window = self.Window
+	local control = self:_row(options)
+	local key = options.Default or Enum.KeyCode.Unknown
+	glowBox(control, UDim2.fromScale(1, 1))
+	local label = text({ Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = control })
+	local hit = hitbox(control, 3)
+
+	local function show()
+		label.Text = key == Enum.KeyCode.Unknown and "None" or key.Name
+		tween(label, { TextColor3 = Theme.White }, 0.2)
+	end
+
+	window:Connect(hit.Activated, function()
+		if window.Capturing then return end
+		window.Capturing = true
+		label.Text = "Press a key..."
+		tween(label, { TextColor3 = Theme.Tick }, 0.2)
+
+		local listener
+		listener = UserInputService.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+			listener:Disconnect()
+			if input.KeyCode == Enum.KeyCode.Backspace then
+				key = Enum.KeyCode.Unknown
+			elseif input.KeyCode ~= Enum.KeyCode.Escape then
+				key = input.KeyCode
+			end
+			show()
+			if options.Callback then task.spawn(options.Callback, key) end
+			task.defer(function() window.Capturing = false end) -- so this press doesn't also hide the UI
+		end)
+		table.insert(window.Connections, listener)
+	end)
+
+	show()
+	return { Set = function(k) key = k; show() end, Get = function() return key end }
+end
+
+function Tab:Button(options)
+	local window = self.Window
+	local control = self:_row(options)
+	local box, glow = glowBox(control, UDim2.fromScale(1, 1))
+	local scale = create("UIScale", { Parent = box })
+	text({ Text = options.Text or "Button", Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = box })
+	local hit = hitbox(box, 3)
+
+	window:Connect(hit.MouseEnter, function() glow.UIGradient.Offset = Vector2.new(0, -0.15) end)
+	window:Connect(hit.MouseLeave, function() glow.UIGradient.Offset = Vector2.zero; tween(scale, { Scale = 1 }, 0.25) end)
+	window:Connect(hit.MouseButton1Down, function() tween(scale, { Scale = 0.96 }, 0.08) end)
+	window:Connect(hit.MouseButton1Up, function() tween(scale, { Scale = 1 }, 0.25) end)
+	window:Connect(hit.Activated, function()
+		if options.Callback then task.spawn(options.Callback) end
+	end)
+	return box
+end
+
+return Library
+
+--[[ Example ---------------------------------------------------------------------------------------
+local UI  = require(game.ReplicatedStorage.CrimsonUI)
+local win = UI.new({ Title = "Frame", HideKey = Enum.KeyCode.RightShift })
+
+local basic = win:Tab("Basic")
+basic:Toggle({ Name = "Toggle", Desc = "On / off switch", Callback = print })
+basic:Segmented({ Name = "Segmented", Desc = "Pick one of a few", Options = { "Single", "Double", "Multi" }, Callback = print })
+basic:Dropdown({ Name = "Dropdown", Desc = "Open a list", Options = { "Dark", "Crimson", "Midnight", "Rose", "Sunset", "Ocean" }, Callback = print })
+basic:Stepper({ Name = "Stepper", Desc = "Nudge a number", Default = 20 })
+basic:Slider({ Name = "Slider", Desc = "Drag to set a value", Default = 60, Callback = print })
+basic:TextBox({ Name = "Text field", Desc = "Type something", Placeholder = "NYC-XXXX-XXXX-XXXX", Callback = print })
+basic:Button({ Name = "Button", Desc = "A tappable action", Text = "Launch", Callback = function() print("Launch") end })
+
+local adv = win:Tab("Advanced")
+adv:Range({ Name = "Range", Desc = "Set a min and max", Default = { 20, 80 }, Callback = print })
+adv:Keybind({ Name = "Keybind", Desc = "Click, then press a key", Default = Enum.KeyCode.F, Callback = print })
+adv:Number({ Name = "Number", Desc = "Type a value", Default = 50, Callback = print })
+adv:TextArea({ Name = "Text area", Desc = "Write a few lines", Placeholder = "Notes...", Callback = print })
+-- A Settings tab (hide key + Unload) is added automatically at the bottom of the side menu.
+]]
