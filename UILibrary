@@ -488,10 +488,10 @@ end
 
 function Tab:Dropdown(options)
 	local window = self.Window
-	local control, row = self:_row(options)
+	local control = self:_row(options)
 	local list = options.Options or {}
-	local closedHeight = row.Size.Y.Offset
-	local listHeight = #list * 28 + 8
+	local ITEM_H = 28
+	local listHeight = #list * ITEM_H + 8
 	local open = false
 	local current = options.Default or list[1] or ""
 
@@ -499,48 +499,67 @@ function Tab:Dropdown(options)
 	local label = text({ Text = current, Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = control })
 
 	-- drawn arrow
-	local arrow = frame({ Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -19, 0.5, 0), ZIndex = 2, Parent = control })
+	local arrow = frame({ Size = UDim2.fromOffset(14, 14), Position = UDim2.new(1, -26, 0, 10), ZIndex = 2, Parent = control })
 	line(arrow, 6, 2, Vector2.new(5, 7), 45, Theme.Tick)
 	line(arrow, 6, 2, Vector2.new(9, 7), -45, Theme.Tick)
 
-	-- the list opens by growing the row, so the scrolling panel never cuts it off
-	local menu = frame({
-		Size = UDim2.fromOffset(CONTROL_W, 0), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, ROW_PAD + CONTROL_H + 6),
-		BackgroundColor3 = Theme.Menu, ClipsDescendants = true, Parent = row,
-	}, {
-		corner(10),
-		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }),
-		create("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+	-- the list floats above everything (nothing below it moves). A see-through catcher
+	-- behind it closes the list when you click anywhere else.
+	local catcher = create("TextButton", {
+		Text = "", AutoButtonColor = false, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+		Visible = false, ZIndex = 29, Parent = window.Main,
 	})
-
-	local function setOpen(value)
-		open = value
-		tween(menu, { Size = UDim2.fromOffset(CONTROL_W, open and listHeight or 0) }, 0.35)
-		tween(row, { Size = UDim2.new(1, 0, 0, closedHeight + (open and listHeight + 6 or 0)) }, 0.35)
-		tween(arrow, { Rotation = open and 180 or 0 }, 0.35)
-	end
+	local popup = frame({
+		Size = UDim2.fromOffset(CONTROL_W, 0), BackgroundColor3 = Theme.Menu, ClipsDescendants = true,
+		Visible = false, ZIndex = 30, Parent = window.Main,
+	}, { corner(10), create("UIStroke", { Color = Theme.Border }) })
 
 	local items = {}
+	local function paint()
+		for name, item in items do
+			item.TextColor3 = name == current and Theme.White or Theme.SubText
+		end
+	end
+
+	local function setOpen(value)
+		if value == open then return end
+		open = value
+		tween(arrow, { Rotation = open and 180 or 0 }, 0.3)
+		if open then
+			-- place it right under the box (or above it if there's no room below)
+			local rel = control.AbsolutePosition - window.Main.AbsolutePosition
+			local below = rel.Y + CONTROL_H + 6
+			local y = (below + listHeight > window.Main.AbsoluteSize.Y - 10) and (rel.Y - 6 - listHeight) or below
+			popup.Position = UDim2.fromOffset(math.floor(rel.X), math.floor(y))
+			popup.Size = UDim2.fromOffset(CONTROL_W, 0)
+			popup.Visible, catcher.Visible = true, true
+			paint()
+			tween(popup, { Size = UDim2.fromOffset(CONTROL_W, listHeight) }, 0.3)
+		else
+			catcher.Visible = false
+			tween(popup, { Size = UDim2.fromOffset(CONTROL_W, 0) }, 0.2).Completed:Once(function()
+				if not open then popup.Visible = false end
+			end)
+		end
+	end
+
 	local function set(value, silent)
 		current = value
 		label.Text = value
-		for name, item in items do
-						tween(item, { TextColor3 = name == value and Theme.White or Theme.SubText }, 0.2)
-		end
+		paint()
 		if not silent and options.Callback then task.spawn(options.Callback, value) end
 	end
 
 	for i, name in list do
 		local item = text({
 			ClassName = "TextButton", Text = name, TextSize = 12.5, TextColor3 = Theme.SubText, AutoButtonColor = false,
-			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = i, Parent = menu,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+			Size = UDim2.new(1, -8, 0, ITEM_H), Position = UDim2.fromOffset(4, 4 + (i - 1) * ITEM_H), ZIndex = 31, Parent = popup,
 		})
-		create("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = item })
+		create("UIPadding", { PaddingLeft = UDim.new(0, 12), Parent = item })
 		items[name] = item
-		window:Connect(item.MouseEnter, function() tween(item, { TextColor3 = Theme.Text }, 0.15) end)
-		window:Connect(item.MouseLeave, function()
-			if current ~= name then tween(item, { TextColor3 = Theme.SubText }, 0.15) end
-		end)
+		window:Connect(item.MouseEnter, function() item.TextColor3 = Theme.Text end)
+		window:Connect(item.MouseLeave, function() item.TextColor3 = name == current and Theme.White or Theme.SubText end)
 		window:Connect(item.Activated, function()
 			if current ~= name then set(name) end
 			setOpen(false)
@@ -548,6 +567,12 @@ function Tab:Dropdown(options)
 	end
 
 	window:Connect(hitbox(control, 3).Activated, function() setOpen(not open) end)
+	window:Connect(catcher.Activated, function() setOpen(false) end)
+	-- close if the page scrolls, the tab changes or the window hides
+	window:Connect(self.Page:GetPropertyChangedSignal("CanvasPosition"), function() setOpen(false) end)
+	window:Connect(self.Page:GetPropertyChangedSignal("Visible"), function() setOpen(false) end)
+	window:Connect(window.Main:GetPropertyChangedSignal("Visible"), function() setOpen(false) end)
+
 	set(current, true)
 	return { Set = set, Get = function() return current end }
 end
@@ -593,7 +618,8 @@ local function showBubble(bubble, visible)
 end
 
 -- position along the track, keeping the 7px thumb radius inside both ends
-local function along(p) return UDim2.new(p, 7 - 14 * p, 0.5, 0) end
+local function px(p) return math.floor(7 + p * (CONTROL_W - 14) + 0.5) end
+local function along(p) return UDim2.new(0, px(p), 0.5, 0) end
 
 -- calls onMove(fraction) while dragging, onEnd() when released
 local function dragTrack(window, hit, onStart, onMove, onEnd)
@@ -604,12 +630,16 @@ local function dragTrack(window, hit, onStart, onMove, onEnd)
 	local function stop()
 		if dragging then
 			dragging = false
+			local page = hit:FindFirstAncestorOfClass("ScrollingFrame")
+			if page then page.ScrollingEnabled = true end
 			onEnd()
 		end
 	end
 	window:Connect(hit.InputBegan, function(input)
 		if not isPointer(input) then return end
 		dragging = true
+		local page = hit:FindFirstAncestorOfClass("ScrollingFrame")
+		if page then page.ScrollingEnabled = false end
 		onStart(fraction(input.Position.X))
 		-- the drag ends when this exact press ends
 		local ended
@@ -641,7 +671,7 @@ function Tab:Slider(options)
 		value = new
 		local p = (value - min) / (max - min)
 		thumb.Position = along(p)
-		fill.Size = UDim2.new(p, 7 - 14 * p, 0, 6)
+		fill.Size = UDim2.new(0, px(p), 0, 6)
 		bubble.Text = tostring(value)
 		if changed and not silent and options.Callback then task.spawn(options.Callback, value) end
 	end
@@ -669,8 +699,8 @@ function Tab:Range(options)
 	local function draw()
 		local pLo, pHi = (lo - min) / (max - min), (hi - min) / (max - min)
 		thumbLo.Position, thumbHi.Position = along(pLo), along(pHi)
-		fill.Position = UDim2.new(pLo, 7 - 14 * pLo, 0.5, 0)
-		fill.Size = UDim2.new(pHi - pLo, -14 * (pHi - pLo), 0, 6)
+		fill.Position = UDim2.new(0, px(pLo), 0.5, 0)
+		fill.Size = UDim2.new(0, px(pHi) - px(pLo), 0, 6)
 		bubbleLo.Text, bubbleHi.Text = tostring(lo), tostring(hi)
 	end
 
