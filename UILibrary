@@ -172,8 +172,11 @@ function Window:_build(title)
 	})
 
 	local main = frame({
-		Size = UDim2.fromOffset(WINDOW_SIZE.X, WINDOW_SIZE.Y), AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5), BackgroundColor3 = Theme.Window, ClipsDescendants = true, Parent = gui,
+		Size = UDim2.fromOffset(WINDOW_SIZE.X, WINDOW_SIZE.Y),
+		Position = (function()
+			local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+			return UDim2.fromOffset(math.floor((view.X - WINDOW_SIZE.X) / 2), math.floor((view.Y - WINDOW_SIZE.Y) / 2))
+		end)(), BackgroundColor3 = Theme.Window, ClipsDescendants = true, Parent = gui,
 	}, { corner(12), create("UIStroke", { Color = Theme.Border }) })
 
 	self.Gui, self.Main = gui, main
@@ -267,14 +270,8 @@ function Window:_makeDraggable(handle)
 	end)
 	self:Connect(UserInputService.InputChanged, function(input)
 		if not dragInput or not isMove(input) then return end
-		if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) and input.UserInputType ~= Enum.UserInputType.Touch then
-			dragInput = nil -- the release was missed; stop following the mouse
-			return
-		end
 		local delta = input.Position - startMouse
-		tween(self.Main, {
-			Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y),
-		}, 0.12)
+		self.Main.Position = UDim2.new(startPos.X.Scale, math.floor(startPos.X.Offset + delta.X), startPos.Y.Scale, math.floor(startPos.Y.Offset + delta.Y))
 	end)
 end
 
@@ -293,16 +290,7 @@ end
 function Window:SetHidden(hidden)
 	self.Hidden = hidden
 	if self.MenuOpen then self:SetMenu(false) end
-	if hidden then
-		tween(self.Scale, { Scale = 0.96 }, 0.2)
-		task.delay(0.15, function()
-			if self.Hidden and self.Main.Parent then self.Main.Visible = false end
-		end)
-	else
-		self.Main.Visible = true
-		self.Scale.Scale = 0.96
-		tween(self.Scale, { Scale = 1 }, 0.3)
-	end
+	self.Main.Visible = not hidden
 end
 
 function Window:Unload()
@@ -316,8 +304,7 @@ function Window:Select(tab)
 	for _, t in self.Tabs do
 		local on = t == tab
 		t.Page.Visible = on
-		t.TabButton.Font = on and FONT_BOLD or FONT
-		tween(t.TabButton, { TextColor3 = on and Theme.White or Theme.SubText }, 0.25)
+				tween(t.TabButton, { TextColor3 = on and Theme.White or Theme.SubText }, 0.25)
 	end
 	tab.Page.CanvasPosition = Vector2.zero
 	self.Current = tab
@@ -387,7 +374,7 @@ function Tab:_row(options, controlHeight)
 	controlHeight = controlHeight or CONTROL_H
 
 	local row = frame({ Size = UDim2.new(1, 0, 0, controlHeight + ROW_PAD * 2), LayoutOrder = self.Count, Parent = self.Page })
-	local midY = ROW_PAD + controlHeight / 2
+	local midY = ROW_PAD + math.floor(controlHeight / 2)
 
 	-- checkbox (drawn tick)
 	local box, boxGlow = glowBox(row, UDim2.fromOffset(18, 18), UDim2.new(0, -20, 0, midY - 9), 6)
@@ -402,7 +389,7 @@ function Tab:_row(options, controlHeight)
 	local hasDesc = options.Desc ~= nil and options.Desc ~= ""
 	text({
 		Text = options.Name or "", Font = FONT_BOLD, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
-		Size = UDim2.new(1, -CONTROL_W - 24, 0, 17), Position = UDim2.new(0, 10, 0, midY - (hasDesc and 17 or 8.5)), Parent = row,
+		Size = UDim2.new(1, -CONTROL_W - 24, 0, 17), Position = UDim2.new(0, 10, 0, math.floor(midY - (hasDesc and 17 or 8.5))), Parent = row,
 	})
 	local desc = hasDesc and text({
 		Text = options.Desc, TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left,
@@ -419,8 +406,8 @@ function Tab:_row(options, controlHeight)
 	-- cover used when the row is disabled: panel-coloured, fades in, swallows clicks
 	local cover = create("TextButton", {
 		Text = "", AutoButtonColor = false, BackgroundColor3 = Theme.Panel, BackgroundTransparency = 1,
-		Size = UDim2.new(1, 8, 1, 8), Position = UDim2.fromOffset(-4, -4), Visible = false, ZIndex = 20, Parent = control,
-	})
+		Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 20, Parent = control,
+	}, { corner(10) })
 
 	local enabled = true
 	window:Connect(boxHit.Activated, function()
@@ -481,8 +468,7 @@ function Tab:Segmented(options)
 		index = math.clamp(i, 1, count)
 		tween(indicator, { Position = UDim2.new((index - 1) / count, 3 - 6 * (index - 1) / count, 0, 3) }, 0.4)
 		for j, b in buttons do
-			b.Font = j == index and FONT_BOLD or FONT
-			tween(b, { TextColor3 = j == index and Theme.White or Theme.SubText }, 0.25)
+						tween(b, { TextColor3 = j == index and Theme.White or Theme.SubText }, 0.25)
 		end
 		if not silent and options.Callback then task.spawn(options.Callback, list[index], index) end
 	end
@@ -539,8 +525,7 @@ function Tab:Dropdown(options)
 		current = value
 		label.Text = value
 		for name, item in items do
-			item.Font = name == value and FONT_BOLD or FONT
-			tween(item, { TextColor3 = name == value and Theme.Text or Theme.SubText }, 0.2)
+						tween(item, { TextColor3 = name == value and Theme.White or Theme.SubText }, 0.2)
 		end
 		if not silent and options.Callback then task.spawn(options.Callback, value) end
 	end
@@ -616,27 +601,30 @@ local function dragTrack(window, hit, onStart, onMove, onEnd)
 	local function fraction(x)
 		return math.clamp((x - hit.AbsolutePosition.X - 7) / math.max(hit.AbsoluteSize.X - 14, 1), 0, 1)
 	end
-	window:Connect(hit.InputBegan, function(input)
-		if isPointer(input) then
-			dragging = true
-			onStart(fraction(input.Position.X))
-		end
-	end)
-	window:Connect(UserInputService.InputChanged, function(input)
-		if dragging and isMove(input) then
-			if input.UserInputType ~= Enum.UserInputType.Touch and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-				dragging = false
-				onEnd()
-				return
-			end
-			onMove(fraction(input.Position.X))
-		end
-	end)
-	window:Connect(UserInputService.InputEnded, function(input)
-		if dragging and isPointer(input) then
+	local function stop()
+		if dragging then
 			dragging = false
 			onEnd()
 		end
+	end
+	window:Connect(hit.InputBegan, function(input)
+		if not isPointer(input) then return end
+		dragging = true
+		onStart(fraction(input.Position.X))
+		-- the drag ends when this exact press ends
+		local ended
+		ended = input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				ended:Disconnect()
+				stop()
+			end
+		end)
+	end)
+	window:Connect(UserInputService.InputChanged, function(input)
+		if dragging and isMove(input) then onMove(fraction(input.Position.X)) end
+	end)
+	window:Connect(UserInputService.InputEnded, function(input)
+		if isPointer(input) then stop() end
 	end)
 end
 
@@ -819,14 +807,11 @@ function Tab:Button(options)
 	local window = self.Window
 	local control = self:_row(options)
 	local box, glow = glowBox(control, UDim2.fromScale(1, 1))
-	local scale = create("UIScale", { Parent = box })
 	text({ Text = options.Text or "Button", Font = FONT_BOLD, TextColor3 = Theme.White, Size = UDim2.fromScale(1, 1), ZIndex = 2, Parent = box })
 	local hit = hitbox(box, 3)
 
 	window:Connect(hit.MouseEnter, function() glow.UIGradient.Offset = Vector2.new(0, -0.15) end)
-	window:Connect(hit.MouseLeave, function() glow.UIGradient.Offset = Vector2.zero; tween(scale, { Scale = 1 }, 0.25) end)
-	window:Connect(hit.MouseButton1Down, function() tween(scale, { Scale = 0.96 }, 0.08) end)
-	window:Connect(hit.MouseButton1Up, function() tween(scale, { Scale = 1 }, 0.25) end)
+	window:Connect(hit.MouseLeave, function() glow.UIGradient.Offset = Vector2.zero end)
 	window:Connect(hit.Activated, function()
 		if options.Callback then task.spawn(options.Callback) end
 	end)
